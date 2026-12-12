@@ -1,44 +1,59 @@
 #include "task_list.h"
-#include "drone_config.h"
-#include "timer.h"
-#include "task_imu.h"
-#include "task_baro.h"
-#include "uart.h"
 
-_Static_assert(DRONE_IMU_PERIOD_TICKS > 0U, "IMU period must be nonzero");
-_Static_assert(DRONE_LOG_PERIOD_TICKS > 0U, "Log period must be nonzero");
-_Static_assert(DRONE_BARO_PERIOD_TICKS > 0U, "Barometer period must be nonzero");
+/* Priorities: MOTOR (output failsafe) > GCS (protocol, E-stop, heartbeat)
+ * > IMU (10 ms) > BARO (1 s). Idle is 0. Stack sizes are starting points:
+ * measure uxTaskGetStackHighWaterMark() on the board under load and errors.
+ * GCS needs >= 4 KiB: emit()/status() frames alone use ~2 KiB at -O0. */
+const TaskParameters_t task_list[DR_TASK_LIST_LEN] = {
+    [DR_TASK_MOTOR_ID] = {
+        .pcName       = "MOTOR",
+        .pvTaskCode   = dr_task_motor_entry,
+        .usStackDepth = 256,
+        .pvParameters = NULL,
+        .uxPriority   = 5,
+    },
+    [DR_TASK_IMU_ID] = {
+        .pcName       = "IMU",
+        .pvTaskCode   = dr_task_imu_entry,
+        .usStackDepth = 512,
+        .pvParameters = NULL,
+        .uxPriority   = 3,
+    },
+    [DR_TASK_BARO_ID] = {
+        .pcName       = "BARO",
+        .pvTaskCode   = dr_task_baro_entry,
+        .usStackDepth = 256,
+        .pvParameters = NULL,
+        .uxPriority   = 2,
+    },
+    /* Also the console logger when DRONE_GCS_ENABLED is 0. */
+    [DR_TASK_GCS_ID] = {
+        .pcName       = "GCS",
+        .pvTaskCode   = dr_task_gcs_entry,
+        .usStackDepth = 1024,
+        .pvParameters = NULL,
+        .uxPriority   = 4,
+    },
+};
 
-static timer_periodic_t imu_periodic;
-static timer_periodic_t baro_periodic;
-#if !DRONE_GCS_ENABLED
-static timer_periodic_t log_periodic;
-#endif
+static TaskHandle_t task_handles[DR_TASK_LIST_LEN];
 
-void task_list_init(void)
+BaseType_t task_list_create_all(void)
 {
-    uint32_t start = timer_get_tick();
-    (void)timer_periodic_start(&imu_periodic, DRONE_IMU_PERIOD_TICKS, start);
-    (void)timer_periodic_start(&baro_periodic, DRONE_BARO_PERIOD_TICKS, start);
-#if !DRONE_GCS_ENABLED
-    (void)timer_periodic_start(&log_periodic, DRONE_LOG_PERIOD_TICKS, start);
-#endif
+    for (unsigned int id = 0; id < DR_TASK_LIST_LEN; ++id)
+    {
+        const TaskParameters_t *task = &task_list[id];
+        if (task->pvTaskCode == NULL)
+            continue;
+        if (xTaskCreate(task->pvTaskCode, task->pcName, task->usStackDepth,
+                        task->pvParameters, task->uxPriority,
+                        &task_handles[id]) != pdPASS)
+            return pdFAIL;
+    }
+    return pdPASS;
 }
 
-void task_list_run(void)
+TaskHandle_t task_list_handle(unsigned int id)
 {
-    if (timer_periodic_poll(&imu_periodic, timer_get_tick()) != 0U)
-        task_imu_run();
-
-    /* Read TIM2 again: sensor calls may have consumed one or more ticks. */
-    if (timer_periodic_poll(&baro_periodic, timer_get_tick()) != 0U)
-        task_baro_sample();
-
-#if !DRONE_GCS_ENABLED
-    if (timer_periodic_poll(&log_periodic, timer_get_tick()) != 0U)
-    {
-        const imu_state_t *imu = task_imu_get();
-        uart_printf("R=%d P=%d\r\n", (int)imu->roll, (int)imu->pitch);
-    }
-#endif
+    return id < DR_TASK_LIST_LEN ? task_handles[id] : NULL;
 }

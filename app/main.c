@@ -6,11 +6,9 @@
 #include "spi.h"
 #include "pwm.h"
 #include "adc.h"
-#include "mpu6050.h"
-#include "task_imu.h"
-#include "task_baro.h"
-#include "timer.h"
-#include "drone_config.h"
+#include "motor_service.h"
+#include "tasks/task_imu.h"
+#include "tasks/task_baro.h"
 
 /* =========================================================
  * App Entry
@@ -52,16 +50,13 @@ int main(void)
      * Peripheral Drivers
      * ===================================================== */
 
+    /* Sensor init uses delay_ms(), so it must finish before any kernel
+     * object is created (see task_list_create_all()). */
     i2c_init();
     pwm_init();
+    motor_service_init();
     adc_init();
-    if (timer_init(DRONE_TIMER_HZ) != 0)
-    {
-        uart_printf("TIM2: initialization failed\r\n");
-        while (1) { }
-    }
     spi1_init();
-    task_baro_set_logging(!DRONE_GCS_ENABLED);
     uart_printf("BMP280: initializing SPI1 PA4/PA5/PA6/PA7...\r\n");
     bmp280_status_t baro_status = task_baro_init();
     if (baro_status == BMP280_OK)
@@ -69,13 +64,11 @@ int main(void)
     else
         uart_printf("BMP280: unavailable (%d), check SPI wiring\r\n", (int)baro_status);
     uart_printf("MPU6050: initializing on PB6/PB7...\r\n");
-    task_imu_init();
-    if (mpu6050_init() != 0)
-    {
-        task_imu_set_available(false);
+    if (task_imu_init())
+        uart_printf("MPU6050: ready\r\n");
+    else
         uart_printf("MPU6050: unavailable; GCS diagnostics remain active\r\n");
-    }
-    else uart_printf("MPU6050: ready\r\n");
+
     /* =====================================================
      * Start Application
      * ===================================================== */
